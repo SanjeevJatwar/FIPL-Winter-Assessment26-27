@@ -13,7 +13,10 @@ PAST_PATH = ROOT / "data" / "tickets" / "past_tickets.json"
 MODULES_PATH = ROOT / "data" / "modules"
 MODULES = ("finance", "inventory", "sales", "procurement", "hr_payroll")
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
-CODE_RE = re.compile(r"\b[A-Z]{2,8}(?:-[A-Z0-9]+){1,4}\b", re.IGNORECASE)
+CODE_RE = re.compile(
+    r"\b(?=[A-Z0-9-]*\d)[A-Z]{2,8}(?:-[A-Z0-9]+){1,4}\b",
+    re.IGNORECASE,
+)
 STOP_WORDS = {
     "a", "about", "after", "again", "all", "also", "an", "and", "any", "are",
     "as", "at", "be", "been", "before", "but", "by", "can", "cannot", "could",
@@ -26,8 +29,9 @@ STOP_WORDS = {
 }
 
 OUT_OF_SCOPE_PATTERNS = (
-    r"\b(build|develop|add|create|implement)\b.{0,45}\b(feature|screen|dashboard|coupon|report)\b",
+    r"\b(build|develop|add|create|implement|introduce|customi[sz]e|extend)\b.{0,60}\b(feature|screen|dashboard|coupon|report|functionality|capability|rewards? program(me)?|automation|workflow|integration|enhancement)\b",
     r"\b(train|training|workshop|course|teach)\b",
+    r"\b(arrange|schedule|book|request|quote|need|want)\b.{0,45}\b(demo|demonstration|guided (system )?tour|system tour|walk[\s-]?through|orientation|seminar|onboarding session)\b",
     r"\b(quote|price|cost)\b.{0,35}\b(workshop|training|license|licence|renewal)\b",
     r"\b(license|licence|renewal)\b.{0,35}\b(price|cost|quote)\b",
     r"\b(vpn|scanner|keyboard|printer hardware|hardware)\b",
@@ -37,11 +41,15 @@ OUT_OF_SCOPE_PATTERNS = (
 TECHNICAL_PATTERNS = (
     r"\b(duplicate|twice|doubled)\b.{0,35}\b(order|draft|record|days|row|entry)\b",
     r"\b(one|single)\s+(click|press|request)\b.{0,50}\b(two|twice|duplicate)\b",
+    r"\b(submitt\w*|sav\w*|click\w*|request\w*)\b.{0,60}\b(once|one|single)\b.{0,60}\b(two|second|extra|additional|duplicate\w*)\b.{0,35}\b(order|draft|record|transaction|row|entry)\b",
+    r"\b(once|one|single)\b.{0,60}\b(submitt\w*|sav\w*|click\w*|request\w*)\b.{0,60}\b(two|second|extra|additional|duplicate\w*)\b.{0,35}\b(order|draft|record|transaction|row|entry)\b",
 )
 
 UNCLEAR_PATTERNS = (
     (r"\bno (sample|example|file|screenshot|document number)\b|\bwithout (a |an )?(sample|example)\b|\b(don't|do not|dont) have (a |an )?(sample|example)\b",
      "a sample record or file and the exact error message"),
+    (r"\b(file|spreadsheet|sample|example|screenshot|attachment)\b.{0,50}\b(unavailable|missing|not available|not attached|not provided|cannot attach|can't attach)\b|\b(unavailable|missing|not available|not attached|not provided|cannot attach|can't attach)\b.{0,50}\b(file|spreadsheet|sample|example|screenshot|attachment)\b",
+     "the unavailable file or attachment"),
     (r"\b(don't|do not|dont) have (the )?(clock|attendance) file\b",
      "the clock or attendance file"),
     (r"\b(pay|payroll) status\b|\b(don't|do not|dont) have (the )?run statuses\b",
@@ -134,9 +142,6 @@ def _ticket_document(ticket: dict[str, Any]) -> str:
         ticket.get("subject", ""),
         ticket.get("description", ""),
         ticket.get("attachments_text") or "",
-        ticket.get("root_cause", ""),
-        ticket.get("solution", ""),
-        " ".join(ticket.get("resolution_steps", [])),
         " ".join(ticket.get("error_codes", [])),
         " ".join(ticket.get("config_keys", [])),
     ]
@@ -147,6 +152,11 @@ class KnowledgeBase:
     def __init__(self, index: dict[str, Any]):
         self.tickets = index["tickets"]
         self.modules = index["modules"]
+        self.known_codes = {
+            code.lower()
+            for ticket in self.tickets
+            for code in CODE_RE.findall(_ticket_document(ticket))
+        }
         self.documents = []
         for ticket in self.tickets:
             self.documents.append({
@@ -311,7 +321,7 @@ def _is_technical(text: str, hits: list[dict[str, Any]]) -> bool:
             and query_codes.intersection(CODE_RE.findall(_ticket_document(hit["ticket"]).lower()))
         ):
             return True
-    if any(re.search(pattern, text, re.IGNORECASE | re.DOTALL) for pattern in TECHNICAL_PATTERNS[:2]):
+    if any(re.search(pattern, text, re.IGNORECASE | re.DOTALL) for pattern in TECHNICAL_PATTERNS):
         return True
     return bool(re.search(
         r"\b(server|database|service|worker|deadlock|lock|timeout|stack trace)\b",
@@ -385,9 +395,13 @@ def predict_one(ticket: dict[str, Any], knowledge: KnowledgeBase) -> dict[str, A
     solvable = not out_of_scope
     module = _module_for(ticket, hits, allow_selected_module=solvable)
     technical = solvable and _is_technical(text, hits)
-    citations, similar_ids = _citations(hits, module) if solvable else ([], [])
+    query_codes = {code.lower() for code in CODE_RE.findall(text)}
+    has_unmatched_code = bool(query_codes - knowledge.known_codes)
+    citations, similar_ids = (
+        _citations(hits, module) if solvable and not has_unmatched_code else ([], [])
+    )
     ticket_hits = [hit for hit in hits if hit["kind"] == "ticket"]
-    relevant = ticket_hits[0] if ticket_hits else None
+    relevant = ticket_hits[0] if ticket_hits and not has_unmatched_code else None
     best_score = relevant["score"] if relevant else 0.0
     confidence = min(0.96, 0.22 + 0.68 * best_score / (best_score + 3.0))
     if not clarity["is_clear"]:

@@ -177,3 +177,7 @@ Do not add code, screenshots, notebooks or other files inside `submission/`. You
 4. **Honest reporting.** If something does not work, say so in your report. Honest engineering and clear reasoning are valued more than artificially impressive results.
 
 This assignment tests how you approach a real-world AI engineering problem. A perfect, production-ready system is not expected. We want to see whether you can break down a problem, make sensible technical decisions, build a working solution, evaluate it honestly and understand its limitations.
+
+## Additional regression checks
+
+Run `python -m unittest discover -s tests -v` to check handling of alternative wording and unsupported system codes. These tests complement the 20-ticket practice benchmark; a perfect score on that small dataset is not, by itself, evidence of generalisation to unseen tickets.
